@@ -1,0 +1,327 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="theme-color" content="#0b0d12">
+<title>Телефон</title>
+<style>
+  :root {
+    --bg: #0b0d12;
+    --fg: #f4f5f7;
+    --muted: #8b92a1;
+    --green: #2ecc71;
+    --red: #ff3b30;
+    --chip: rgba(255,255,255,.08);
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; }
+  body { overflow: hidden; }
+  .screen { position: fixed; inset: 0; display: none; flex-direction: column; align-items: center;
+    padding: max(28px, env(safe-area-inset-top)) 24px max(28px, env(safe-area-inset-bottom)); }
+  .screen.on { display: flex; }
+  .screen:not(.on) { display: none !important; }
+  .grow { flex: 1; }
+  .center { display: flex; flex-direction: column; align-items: center; text-align: center; }
+
+  /* setup */
+  #setup h1 { font-size: 26px; font-weight: 600; margin: 18vh 0 8px; }
+  #setup p { color: var(--muted); font-size: 15px; line-height: 1.45; max-width: 320px; margin: 0 0 28px; }
+  .btn { border: 0; border-radius: 14px; padding: 16px 22px; font-size: 17px; font-weight: 600; cursor: pointer;
+    background: var(--green); color: #04130a; width: 100%; max-width: 320px; }
+  .btn.ghost { background: var(--chip); color: var(--fg); margin-top: 12px; }
+  .err { color: #ff8a80; font-size: 14px; margin-top: 16px; max-width: 320px; text-align: center; min-height: 1em; }
+
+  /* idle */
+  #idle .clock { font-size: 76px; font-weight: 200; letter-spacing: -2px; margin-top: 14vh; }
+  #idle .date { color: var(--muted); font-size: 17px; margin-top: 4px; }
+  #idle .wait { margin-top: auto; color: var(--muted); font-size: 14px; display: flex; align-items: center; gap: 8px; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--green); animation: blink 1.6s infinite; }
+  .dot.bad { background: var(--red); animation: none; }
+  @keyframes blink { 50% { opacity: .25; } }
+
+  /* caller block */
+  .avatar { width: 112px; height: 112px; border-radius: 50%; display: grid; place-items: center;
+    background: linear-gradient(145deg, #3a4bdc, #7b5cff); font-size: 40px; font-weight: 600; letter-spacing: 1px;
+    position: relative; }
+  .avatar::before, .avatar::after { content: ""; position: absolute; inset: 0; border-radius: 50%;
+    border: 2px solid rgba(123,92,255,.55); opacity: 0; }
+  .ringing .avatar::before { animation: pulse 2s infinite; }
+  .ringing .avatar::after { animation: pulse 2s infinite 1s; }
+  .talking .avatar::before { animation: pulse 1.2s infinite; }
+  @keyframes pulse { 0% { transform: scale(1); opacity: .8; } 100% { transform: scale(1.7); opacity: 0; } }
+  .name { font-size: 32px; font-weight: 500; margin-top: 22px; }
+  .sub { color: var(--muted); font-size: 17px; margin-top: 6px; }
+  .state { color: var(--muted); font-size: 16px; margin-top: 10px; font-variant-numeric: tabular-nums; }
+
+  /* buttons */
+  .row { display: flex; justify-content: space-around; width: 100%; max-width: 340px; margin-bottom: 18px; }
+  .round { width: 76px; height: 76px; border-radius: 50%; border: 0; display: grid; place-items: center; cursor: pointer; }
+  .round svg { width: 34px; height: 34px; fill: #fff; }
+  .accept { background: var(--green); animation: wiggle 1.4s infinite; }
+  .decline, .hangup { background: var(--red); }
+  .decline svg, .hangup svg { transform: rotate(135deg); }
+  @keyframes wiggle { 0%,60%,100% { transform: rotate(0); } 70% { transform: rotate(-12deg); } 80% { transform: rotate(12deg); } 90% { transform: rotate(-6deg); } }
+  .lbl { color: var(--muted); font-size: 13px; text-align: center; margin-top: 8px; }
+  .tool { background: var(--chip); }
+  .tool.active { background: #fff; }
+  .tool.active svg { fill: #111; }
+
+  .tag { position: fixed; left: 0; right: 0; bottom: max(6px, env(safe-area-inset-bottom)); text-align: center;
+    font-size: 11px; color: rgba(255,255,255,.28); pointer-events: none; }
+</style>
+</head>
+<body>
+
+<!-- 1. Setup: one tap is needed so the browser allows sound and microphone -->
+<section id="setup" class="screen on center">
+  <h1>Телефон</h1>
+  <p>Нажмите кнопку и разрешите доступ к микрофону. После этого телефон будет ждать входящий вызов — экран можно не трогать.</p>
+  <button class="btn" id="btnStart">Включить приём вызовов</button>
+  <button class="btn ghost" id="btnTest" hidden>Тестовый вызов (без n8n)</button>
+  <div class="err" id="setupErr"></div>
+</section>
+
+<!-- 2. Idle: waiting for a call -->
+<section id="idle" class="screen center">
+  <div class="clock" id="clock">--:--</div>
+  <div class="date" id="date"></div>
+  <div class="wait"><span class="dot" id="netDot"></span><span id="netText">Ожидание вызова</span></div>
+</section>
+
+<!-- 3. Incoming call -->
+<section id="incoming" class="screen center ringing">
+  <div class="grow"></div>
+  <div class="avatar">CB</div>
+  <div class="name">CallBridge</div>
+  <div class="sub">ИИ-ассистент</div>
+  <div class="state">Входящий вызов…</div>
+  <div class="grow"></div>
+  <div class="row">
+    <div><button class="round decline" id="btnDecline" aria-label="Отклонить"><svg viewBox="0 0 24 24"><path d="M6.6 10.8a15.1 15.1 0 0 0 6.6 6.6l2.2-2.2a1 1 0 0 1 1-.25 11.4 11.4 0 0 0 3.6.57 1 1 0 0 1 1 1V20a1 1 0 0 1-1 1A17 17 0 0 1 3 4a1 1 0 0 1 1-1h3.5a1 1 0 0 1 1 1c0 1.25.2 2.45.57 3.57a1 1 0 0 1-.25 1z"/></svg></button><div class="lbl">Отклонить</div></div>
+    <div><button class="round accept" id="btnAccept" aria-label="Принять"><svg viewBox="0 0 24 24"><path d="M6.6 10.8a15.1 15.1 0 0 0 6.6 6.6l2.2-2.2a1 1 0 0 1 1-.25 11.4 11.4 0 0 0 3.6.57 1 1 0 0 1 1 1V20a1 1 0 0 1-1 1A17 17 0 0 1 3 4a1 1 0 0 1 1-1h3.5a1 1 0 0 1 1 1c0 1.25.2 2.45.57 3.57a1 1 0 0 1-.25 1z"/></svg></button><div class="lbl">Принять</div></div>
+  </div>
+</section>
+
+<!-- 4. Active call -->
+<section id="active" class="screen center">
+  <div class="grow"></div>
+  <div class="avatar">CB</div>
+  <div class="name">CallBridge</div>
+  <div class="sub">ИИ-ассистент</div>
+  <div class="state" id="timer">Соединение…</div>
+  <div class="grow"></div>
+  <div class="row">
+    <div><button class="round tool" id="btnMute" aria-label="Микрофон"><svg viewBox="0 0 24 24"><path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11z"/></svg></button><div class="lbl">Без звука</div></div>
+    <div><button class="round hangup" id="btnHang" aria-label="Завершить"><svg viewBox="0 0 24 24"><path d="M6.6 10.8a15.1 15.1 0 0 0 6.6 6.6l2.2-2.2a1 1 0 0 1 1-.25 11.4 11.4 0 0 0 3.6.57 1 1 0 0 1 1 1V20a1 1 0 0 1-1 1A17 17 0 0 1 3 4a1 1 0 0 1 1-1h3.5a1 1 0 0 1 1 1c0 1.25.2 2.45.57 3.57a1 1 0 0 1-.25 1z"/></svg></button><div class="lbl">Завершить</div></div>
+  </div>
+</section>
+
+<!-- 5. Ended -->
+<section id="ended" class="screen center">
+  <div class="grow"></div>
+  <div class="avatar">CB</div>
+  <div class="name">CallBridge</div>
+  <div class="state" id="endedText">Вызов завершён</div>
+  <div class="grow"></div>
+</section>
+
+<div class="tag">CallBridge prototype · web voice channel</div>
+
+<!-- ElevenLabs browser SDK (pinned version) -->
+<script src="https://cdn.jsdelivr.net/npm/@elevenlabs/client@1.39.2/dist/lib.iife.js"></script>
+<script>
+(() => {
+  // ---------- settings (from the page address) ----------
+  const qs = new URLSearchParams(location.search);
+  const HOOK = (qs.get('hook') || '').replace(/\/+$/, '');          // e.g. https://my-n8n.example.com/webhook
+  const ROOM = qs.get('room') || 'demo';
+  const AGENT_ID = qs.get('agent') || 'agent_8101m9a5fjkmfp3aba9y8c8mxt17';
+  const TEST = qs.get('test') === '1' || !HOOK;
+  const POLL_MS = 3000;
+  const RING_TIMEOUT_MS = 45000;
+
+  const TEST_CALL = {
+    id: 'test',
+    place: 'магазин шин',
+    goal: 'узнать наличие и цену зимних шин 205/55 R16',
+    questions: 'Есть ли в наличии? Сколько стоит? Когда можно приехать?'
+  };
+
+  // ---------- helpers ----------
+  const $ = (id) => document.getElementById(id);
+  const show = (id) => document.querySelectorAll('.screen').forEach(s => s.classList.toggle('on', s.id === id));
+  const fmt = (s) => String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
+
+  let audioCtx = null, ringTimer = null, ringTimeout = null, pollTimer = null, wakeLock = null;
+  let conversation = null, currentCall = null, callStart = 0, tick = null, reported = false, muted = false;
+
+  // ---------- clock on the idle screen ----------
+  function updateClock() {
+    const d = new Date();
+    $('clock').textContent = d.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+    $('date').textContent = d.toLocaleDateString('ru-RU', { weekday: 'long', day: 'numeric', month: 'long' });
+  }
+  setInterval(updateClock, 1000); updateClock();
+
+  // ---------- ringtone (generated, no audio file needed) ----------
+  function ringOnce() {
+    if (!audioCtx) return;
+    const notes = [659.25, 830.61, 987.77, 830.61, 659.25, 987.77];
+    const t0 = audioCtx.currentTime;
+    notes.forEach((f, i) => {
+      const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+      o.type = 'sine'; o.frequency.value = f;
+      const t = t0 + i * 0.16;
+      g.gain.setValueAtTime(0, t);
+      g.gain.linearRampToValueAtTime(0.35, t + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.15);
+      o.connect(g).connect(audioCtx.destination);
+      o.start(t); o.stop(t + 0.16);
+    });
+    if (navigator.vibrate) navigator.vibrate([600, 300, 600]);
+  }
+  function startRing() { stopRing(); ringOnce(); ringTimer = setInterval(ringOnce, 2200); }
+  function stopRing() { clearInterval(ringTimer); ringTimer = null; if (navigator.vibrate) navigator.vibrate(0); }
+
+  async function keepAwake() {
+    try { if ('wakeLock' in navigator) wakeLock = await navigator.wakeLock.request('screen'); } catch (e) {}
+  }
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && wakeLock) keepAwake(); });
+
+  // ---------- talking to n8n ----------
+  function report(status, conversationId) {
+    if (reported || !currentCall || TEST || currentCall.id === 'test') return;
+    reported = true;
+    const url = HOOK + '/callbridge-done?call_id=' + encodeURIComponent(currentCall.id) +
+      '&status=' + encodeURIComponent(status) +
+      '&conversation_id=' + encodeURIComponent(conversationId || '');
+    fetch(url, { mode: 'no-cors' }).catch(() => {});
+  }
+
+  async function poll() {
+    if (currentCall) return;
+    try {
+      const r = await fetch(HOOK + '/callbridge-next?room=' + encodeURIComponent(ROOM), { cache: 'no-store' });
+      const data = await r.json();
+      $('netDot').classList.remove('bad'); $('netText').textContent = 'Ожидание вызова';
+      if (data && data.call && data.call.id) incoming(data.call);
+    } catch (e) {
+      $('netDot').classList.add('bad'); $('netText').textContent = 'Нет связи с сервером';
+    }
+  }
+  function startPolling() { stopPolling(); pollTimer = setInterval(poll, POLL_MS); poll(); }
+  function stopPolling() { clearInterval(pollTimer); pollTimer = null; }
+
+  // ---------- call flow ----------
+  function incoming(call) {
+    currentCall = call; reported = false;
+    stopPolling();
+    show('incoming');
+    startRing();
+    ringTimeout = setTimeout(() => { if ($('incoming').classList.contains('on')) decline('no_answer'); }, RING_TIMEOUT_MS);
+  }
+
+  function decline(status) {
+    clearTimeout(ringTimeout); stopRing();
+    report(status || 'declined', '');
+    finish('Вызов отклонён');
+  }
+
+  async function accept() {
+    clearTimeout(ringTimeout); stopRing();
+    show('active');
+    $('timer').textContent = 'Соединение…';
+    try {
+      conversation = await ElevenLabsClient.Conversation.startSession({
+        agentId: AGENT_ID,
+        connectionType: 'webrtc',
+        dynamicVariables: {
+          place: currentCall.place || '',
+          goal: currentCall.goal || '',
+          questions: currentCall.questions || ''
+        },
+        onConnect: () => {
+          callStart = Date.now();
+          tick = setInterval(() => { $('timer').textContent = fmt(Math.floor((Date.now() - callStart) / 1000)); }, 500);
+        },
+        onModeChange: ({ mode }) => { $('active').classList.toggle('talking', mode === 'speaking'); },
+        onDisconnect: () => onHangup(),
+        onError: (msg) => { console.error('ElevenLabs error:', msg); }
+      });
+    } catch (e) {
+      console.error(e);
+      report('failed', '');
+      finish('Не удалось соединиться');
+    }
+  }
+
+  function onHangup() {
+    const id = conversation ? conversation.getId() : '';
+    report(id ? 'completed' : 'failed', id);
+    const dur = callStart ? fmt(Math.floor((Date.now() - callStart) / 1000)) : '';
+    finish('Вызов завершён' + (dur ? ' · ' + dur : ''));
+  }
+
+  async function hangup() {
+    if (conversation) { try { await conversation.endSession(); } catch (e) { onHangup(); } }
+    else onHangup();
+  }
+
+  function finish(text) {
+    clearInterval(tick); tick = null;
+    $('active').classList.remove('talking');
+    $('endedText').textContent = text;
+    show('ended');
+    conversation = null; callStart = 0; muted = false; $('btnMute').classList.remove('active');
+    setTimeout(() => {
+      currentCall = null;
+      show('idle');
+      if (!TEST) startPolling();
+    }, 3500);
+  }
+
+  // ---------- buttons ----------
+  $('btnAccept').onclick = accept;
+  $('btnDecline').onclick = () => decline('declined');
+  $('btnHang').onclick = hangup;
+  $('btnMute').onclick = () => {
+    if (!conversation) return;
+    muted = !muted; conversation.setMicMuted(muted);
+    $('btnMute').classList.toggle('active', muted);
+  };
+
+  async function enable() {
+    $('setupErr').textContent = '';
+    try {
+      audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      await audioCtx.resume();
+      const s = await navigator.mediaDevices.getUserMedia({ audio: true });
+      s.getTracks().forEach(t => t.stop());
+    } catch (e) {
+      $('setupErr').textContent = 'Нужен доступ к микрофону. Разрешите его в настройках браузера и обновите страницу.';
+      return false;
+    }
+    if (typeof ElevenLabsClient === 'undefined') {
+      $('setupErr').textContent = 'Не загрузилась библиотека ElevenLabs. Проверьте интернет и обновите страницу.';
+      return false;
+    }
+    keepAwake();
+    return true;
+  }
+
+  $('btnStart').onclick = async () => {
+    if (!(await enable())) return;
+    show('idle');
+    if (TEST) { $('netText').textContent = 'Тестовый режим: вызов через 5 секунд'; setTimeout(() => incoming(TEST_CALL), 5000); }
+    else startPolling();
+  };
+  if (TEST) {
+    $('btnTest').hidden = false;
+    $('btnTest').onclick = async () => { if (await enable()) incoming(TEST_CALL); };
+  }
+})();
+</script>
+</body>
+</html>
