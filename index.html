@@ -124,6 +124,7 @@
   <div class="avatar">CB</div>
   <div class="name">CallBridge</div>
   <div class="state" id="endedText">Вызов завершён</div>
+  <div class="err" id="endedErr"></div>
   <div class="grow"></div>
 </section>
 
@@ -155,6 +156,7 @@
   const fmt = (s) => String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
 
   let audioCtx = null, ringTimer = null, ringTimeout = null, pollTimer = null, wakeLock = null;
+  let lastError = '';
   let conversation = null, currentCall = null, callStart = 0, tick = null, reported = false, muted = false;
 
   // ---------- clock on the idle screen ----------
@@ -234,9 +236,9 @@
     show('active');
     $('timer').textContent = 'Соединение…';
     try {
-      conversation = await ElevenLabsClient.Conversation.startSession({
+      const opts = (type) => ({
         agentId: AGENT_ID,
-        connectionType: 'webrtc',
+        connectionType: type,
         dynamicVariables: {
           place: currentCall.place || '',
           goal: currentCall.goal || '',
@@ -248,12 +250,26 @@
         },
         onModeChange: ({ mode }) => { $('active').classList.toggle('talking', mode === 'speaking'); },
         onDisconnect: () => onHangup(),
-        onError: (msg) => { console.error('ElevenLabs error:', msg); }
+        onError: (msg) => { console.error('ElevenLabs error:', msg); lastError = String(msg || ''); }
       });
+      let firstErr = '';
+      try {
+        conversation = await ElevenLabsClient.Conversation.startSession(opts('webrtc'));
+      } catch (e1) {
+        firstErr = (e1 && (e1.message || e1.reason || e1.name)) || String(e1);
+        console.warn('webrtc failed, trying websocket:', firstErr);
+        try {
+          conversation = await ElevenLabsClient.Conversation.startSession(opts('websocket'));
+        } catch (e2) {
+          const second = (e2 && (e2.message || e2.reason || e2.name)) || String(e2);
+          throw new Error('webrtc: ' + firstErr + ' | websocket: ' + second);
+        }
+      }
     } catch (e) {
       console.error(e);
       report('failed', '');
-      finish('Не удалось соединиться');
+      const why = (e && (e.message || e.reason || e.name)) || String(e);
+      finish('Не удалось соединиться', why);
     }
   }
 
@@ -261,7 +277,7 @@
     const id = conversation ? conversation.getId() : '';
     report(id ? 'completed' : 'failed', id);
     const dur = callStart ? fmt(Math.floor((Date.now() - callStart) / 1000)) : '';
-    finish('Вызов завершён' + (dur ? ' · ' + dur : ''));
+    finish('Вызов завершён' + (dur ? ' · ' + dur : ''), callStart ? '' : lastError);
   }
 
   async function hangup() {
@@ -269,17 +285,18 @@
     else onHangup();
   }
 
-  function finish(text) {
+  function finish(text, detail) {
     clearInterval(tick); tick = null;
     $('active').classList.remove('talking');
     $('endedText').textContent = text;
+    $('endedErr').textContent = detail ? 'Ошибка: ' + String(detail).slice(0, 200) : '';
     show('ended');
     conversation = null; callStart = 0; muted = false; $('btnMute').classList.remove('active');
     setTimeout(() => {
-      currentCall = null;
+      currentCall = null; lastError = '';
       show('idle');
       if (!TEST) startPolling();
-    }, 3500);
+    }, detail ? 15000 : 3500);
   }
 
   // ---------- buttons ----------
